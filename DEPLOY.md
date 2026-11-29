@@ -93,7 +93,7 @@ sudo systemctl status polysports-api.service polysports-worker.service --no-page
 curl --retry 15 --retry-delay 1 --retry-connrefused --retry-all-errors --connect-timeout 2 --fail http://127.0.0.1:8000/api/v1/health/live
 ```
 
-初始化只允许创建一个管理员，已有管理员不会被覆盖。存活探针不代表数据库、外部数据源或交易权限就绪；登录后应在系统管理页面查看数据库、worker、同步日志及配置状态。更新凭据后需重启 API 和 worker，systemd 才会重新读取凭据副本。
+初始化只允许创建一个管理员，已有管理员不会被覆盖。存活探针不代表数据库、外部数据源或交易权限就绪；登录后应在系统管理页面查看数据库、worker、同步日志及配置状态。更新凭据后需重启 API 和 worker，systemd 才会重新读取凭据副本。生产环境建议额外为 `polysports-api.service` 安装 `Restart=always` + `StartLimitBurst` drop-in 增量片段，覆盖进程以退出码 `0` 非预期自退的场景，详见 [polysports/deploy/RESTART-POLICY.md](polysports/deploy/RESTART-POLICY.md)。
 
 ## 4. Nginx、证书与 HTTPS
 
@@ -192,7 +192,7 @@ sudo polysports-deploy.sh          # 切换到新版本，失败自动回滚
 sudo polysports-deploy.sh check    # 只做健康检查（首页 + 静态资源 + 真实接口）
 ```
 
-`polysports-watchdog.timer` 每分钟探测后端，仅在不可用时拉起（不 `restart`，避免打断进行中的部署）。健康检查用的域名默认从 `/etc/nginx/sites-available/polysports` 的 `server_name` 自动读取，也可用 `POLYSPORTS_DOMAIN` 覆盖。`check` 模式只做只读探测，不会修改任何配置。
+`polysports-watchdog.timer` 每分钟探测后端，仅在不可用时拉起（不 `restart`，避免打断进行中的部署）。健康检查用的域名默认从 `/etc/nginx/sites-available/polysports` 的 `server_name` 自动读取，也可用 `POLYSPORTS_DOMAIN` 覆盖。`check` 模式只做只读探测，不会修改任何配置。systemd 自愈 drop-in、看门狗与发版脚本三层机制的边界与排障方式见 [polysports/deploy/RESTART-POLICY.md](polysports/deploy/RESTART-POLICY.md)。
 
 本次安全与事务修复版本还需额外执行以下步骤（无新增数据库迁移）：
 

@@ -61,7 +61,7 @@ sudoedit /etc/polysports/polysports.env
 在受限编辑器中至少配置：
 
 - `POLYSPORTS_ENVIRONMENT=production`。
-- `POLYSPORTS_DATABASE_URL=postgresql+psycopg://polysports:<数据库密码>@127.0.0.1:5432/polysports`。密码若含 URL 保留字符，必须进行 URL 编码。
+- `POLYSPORTS_DATABASE_URL=postgresql+psycopg://polysports:<密码>@127.0.0.1:5432/polysports`。密码若含 URL 保留字符，必须进行 URL 编码。
 - `POLYSPORTS_PUBLIC_ORIGIN=https://sports.example.com`，与实际浏览器来源完全一致，不含路径或尾部斜线。
 - `POLYSPORTS_AUTH_SECRET` 为独立生成、至少 32 字节的随机值；例如可通过 `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'` 生成后安全填写。
 - 赛程同步不依赖第三方赛事密钥；仅在需要订单成交后的赛果绑定与比分核验时设置 `POLYSPORTS_API_FOOTBALL_KEY` 和 `POLYSPORTS_BALLDONTLIE_KEY`。另按需设置钱包凭据 `POLYSPORTS_WALLETS` 与 `POLYSPORTS_WALLET_CREDENTIALS`。JSON 示例请见 [polysports/README.md](polysports/README.md)；包含 JSON 的 `.env` 值可用单引号包裹，文件必须为 UTF-8。Combo 使用官方 Requester Gateway，不需要 Builder 凭据，且默认关闭；真实启用条件见 README。
@@ -150,7 +150,7 @@ sudo ls -l /var/backups/polysports
 ```bash
 sudo -u postgres createdb --owner=polysports polysports_restore
 sudo systemd-run --quiet --wait --pipe --collect --uid=polysports --gid=polysports \
-  --property=LoadCredential=pgpass:/etc/polysports/backup.pgpass \
+  --property=LoadCredential=backup.pgpass:/etc/polysports/backup.pgpass \
   --setenv=PGHOST=127.0.0.1 --setenv=PGPORT=5432 --setenv=PGUSER=polysports \
   --setenv=PGDATABASE=polysports_restore \
   /opt/polysports-src/polysports/deploy/scripts/restore-systemd.sh /var/backups/polysports/<实际备份文件>.dump
@@ -169,41 +169,30 @@ sudo systemctl status polysports-api.service polysports-worker.service polysport
 
 旧版仓库根目录的 Dashboard 入口默认只监听 127.0.0.1。若仍通过 HTTPS 反向代理使用旧版，在其运行环境中设置 `DASHBOARD_PUBLIC_ORIGIN=https://实际域名`，并在代理中透传原始 Host。旧版登录限流按 Flask 收到的连接地址计数。PolySports 使用独立的 `POLYSPORTS_PUBLIC_ORIGIN` 配置。
 
-升级前确认备份与恢复演练可用，记录当前 Git 提交并停止 API、worker。然后在 `/opt/polysports-src` 使用 `git pull --ff-only` 获取已审核版本，在项目目录重新运行 `uv sync --locked --no-dev`，在 `frontend/` 重新运行 `npm ci --include=dev` 和 `npm run build`。用 `systemctl restart polysports-migrate.service`（**不是 `start`**）重新执行迁移后，再启动 API 和 worker，检查健康状态、日志及未到期任务。迁移可能不可逆；不要把 `git checkout` 当作数据库回滚，必要时恢复到新的空库并按上节核对后切换。
+升级前确认备份与恢复演练可用，并记录当前 Git 提交。**不要手工执行“先停服、再构建”的序列**：`npm ci` + `vue-tsc --noEmit` + `vite build` 耗时数十秒到一两分钟，这段时间后端无人监听 8000 端口，Nginx 对 `/api/` 的转发会全部 `connect() failed (111)`，用户侧表现为网站打不开或登录卡住（本项目已实际发生过两次，停服窗口分别为 96 秒与 60 秒）。请改用 `deploy/scripts/deploy.sh`：它把构建放在停服之前完成，停服窗口只覆盖“产物切换 + 重启服务”，并带有发版锁、退出码校验与失败自动回滚。迁移可能不可逆；不要把 `git checkout` 当作数据库回滚，必要时恢复到新的空库并按上节核对后切换。
 
-**关键：`frontend/dist/` 被 `.gitignore` 排除，`git pull` 只更新源码，不会更新浏览器实际加载的静态文件。** 每次拉取后都必须在 `frontend/` 重新执行 `npm run build`；否则页面仍是旧版本，看起来像「更新没生效」。`npm run build` 由 `vue-tsc --noEmit && vite build` 组成，两者以及 TypeScript 都在 `devDependencies` 中，所以 `npm ci --include=dev` 不能省略；Node 24 安装在 `/opt/polysports-node/bin`，新 SSH 会话必须先设置 PATH，否则 `npm: command not found` 且旧 `dist` 会被原样保留。完整升级命令：
+**关键：`frontend/dist/` 被 `.gitignore` 排除，`git pull` 只更新源码，不会更新浏览器实际加载的静态文件。** 每次拉取后都必须在 `frontend/` 重新执行 `npm run build`；否则页面仍是旧版本，看起来像「更新没生效」。`npm run build` 由 `vue-tsc --noEmit && vite build` 组成，两者以及 TypeScript 都在 `devDependencies` 中，所以 `npm ci --include=dev` 不能省略；Node 24 安装在 `/opt/polysports-node/bin`，新 SSH 会话必须先设置 PATH，否则 `npm: command not found` 且旧 `dist` 会被原样保留。`deploy.sh` 已内置上述细节。
+
+首次使用需先安装脚本与看门狗（存入 `/usr/local/sbin/`，以便在任意目录执行）：
+
+```bash
+sudo install -m 0750 /opt/polysports-src/polysports/deploy/scripts/deploy.sh   /usr/local/sbin/polysports-deploy.sh
+sudo install -m 0750 /opt/polysports-src/polysports/deploy/scripts/watchdog.sh /usr/local/sbin/polysports-watchdog.sh
+sudo install -m 0644 /opt/polysports-src/polysports/deploy/systemd/polysports-watchdog.service \
+                    /opt/polysports-src/polysports/deploy/systemd/polysports-watchdog.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now polysports-watchdog.timer
+```
+
+完整升级命令：
 
 ```bash
 cd /opt/polysports-src
-sudo git rev-parse HEAD                          # 记录升级前版本
-sudo systemctl start polysports-backup.service    # 升级前备份
-sudo systemctl stop polysports-api.service polysports-worker.service
-sudo git pull --ff-only origin main
-sudo git rev-parse HEAD                          # 必须等于已审核的目标提交
-
-export PATH="/opt/polysports-node/bin:$PATH"     # Node 24 不在系统默认 PATH
-node --version && npm --version
-
-sudo /opt/polysports-tools/bin/uv sync --locked --no-dev --python /usr/bin/python3.12 \
-  --directory /opt/polysports-src/polysports
-cd /opt/polysports-src/polysports/frontend
-sudo env "PATH=$PATH" npm ci --include=dev       # vue-tsc / vite 只在 devDependencies
-sudo env "PATH=$PATH" npm run build              # 必须成功；失败时旧 dist 保留，页面不变
-
-# 构建校验：index.html 引用的 JS 必须存在，且产物包含当前版本特征字符串
-sudo ls -l --time-style=long-iso /opt/polysports-src/polysports/frontend/dist/assets/
-sudo grep -o 'assets/index-[A-Za-z0-9_-]*\.js' /opt/polysports-src/polysports/frontend/dist/index.html
-sudo grep -rl '按赛果判断' /opt/polysports-src/polysports/frontend/dist/assets/*.js
-
-cd /opt/polysports-src
-sudo systemctl restart polysports-migrate.service  # 必须用 restart；start 对已 active(exited) 的 oneshot 服务是 no-op
-sudo systemctl status polysports-migrate.service --no-pager   # Active 时间必须是本次，日志含 Running upgrade ... -> 目标 revision
-sudo -u postgres psql -d polysports -c 'SELECT version_num FROM alembic_version;'   # 应与仓库迁移 head 一致
-sudo -u postgres psql -d polysports -c "SELECT to_regclass('public.combo_fills');"  # 含新增表时必须非 NULL
-sudo systemctl restart polysports-api.service polysports-worker.service
-curl --retry 15 --retry-delay 1 --retry-connrefused --retry-all-errors --connect-timeout 2 --fail http://127.0.0.1:8000/api/v1/health/live
-sudo journalctl -u polysports-api.service -u polysports-worker.service --since '10 min ago' --no-pager
+sudo polysports-deploy.sh build    # 备份+拉码+构建+产物自检，全程不停服
+sudo polysports-deploy.sh          # 切换到新版本，失败自动回滚
+sudo polysports-deploy.sh check    # 只做健康检查（首页 + 静态资源 + 真实接口）
 ```
+
+`polysports-watchdog.timer` 每分钟探测后端，仅在不可用时拉起（不 `restart`，避免打断进行中的部署）。健康检查用的域名默认从 `/etc/nginx/sites-available/polysports` 的 `server_name` 自动读取，也可用 `POLYSPORTS_DOMAIN` 覆盖。`check` 模式只做只读探测，不会修改任何配置。
 
 本次安全与事务修复版本还需额外执行以下步骤（无新增数据库迁移）：
 
@@ -222,7 +211,7 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-如果 `nginx -t` 报 `cannot load certificate "/etc/letsencrypt/live/sports.example.com/fullchain.pem"`，说明忘记了把占位域名替换成实际域名：此时磁盘上的配置无效，但正在运行的 Nginx 仍使用旧配置；修正域名或从 `polysports.bak` 恢复后再重载，不要重启 Nginx。
+如果 `nginx -t` 报 `cannot load certificate "/etc/letsencrypt/live/sports.example.com/fullchain.pem"`，说明忘记了把占位域名替换成实际域名：此时磁盘上的配置无效，但正在运行的 Nginx 仍使用旧配置；修正域名或从 `polysports.bak` 恢复后再重载，不要重启 Nginx。`deploy.sh` 已对此做自动还原：校验失败时把旧配置写回磁盘且不 reload，避免坏配置留待下次 Nginx 重启时引爆。
 
 Nginx 模板 CSP 的 `img-src` 已放行队徽实际使用的 `media.api-sports.io`、`cdn.nba.com`、`polymarket-upload.s3.*.amazonaws.com`、`upload.wikimedia.org` 与 `thumb.wikimedia.org`。新增其他图片来源时必须同步扩充该列表，否则图片会被浏览器拦截并显示为“队徽待补充”。
 
@@ -242,6 +231,10 @@ sudo git reset --hard origin/main
 
 **升级时 `systemctl start` 不会重跑迁移**：`polysports-migrate.service` 为 `Type=oneshot` + `RemainAfterExit=yes`，首次成功后长期保持 `active (exited)`；此时 `systemctl start` 被 systemd 视为已启动而直接返回，`ExecStart` 不会再次执行。典型症状是 `systemctl status` 的 Active 时间仍是几小时前、日志停在上一版 `Running upgrade ...`、`SELECT version_num FROM alembic_version` 不前进，随后 `SELECT count(*) FROM combo_fills` 报 `relation "combo_fills" does not exist`，API 的列表接口 500。含新迁移的升级必须用 `systemctl restart polysports-migrate.service`（或先 `stop` 再 `start`），并逐项核对：status 的 Active 时间是本次、日志出现 `Running upgrade ... -> <目标 revision>`、数据库 `version_num` 等于仓库 `alembic heads`、新表存在。首次安装时服务处于 inactive，`start` 才有效（见第 3 节）。未确认迁移成功前不要启动 API，也不要靠反复重启 API 来绕过缺表错误。
 
+**`polysports-api.service` 带有 `Requires=polysports-migrate.service`**：迁移失败时 API 根本起不来，且 `git pull` 失败、构建失败都不会自行中止手工脚本。`deploy.sh` 因此对备份与迁移都显式校验 `systemctl show -p Result`，任一步非 `success` 立即中止并回滚。
+
 **健康检查不要用裸 `curl`**：`polysports-api.service` 是 `Type=simple`，systemd 打印 `Started` 只表示进程已 exec，真正监听要等 uvicorn 完成模块导入与 startup（实测约 5 秒以上，迁移后首次启动可能更久）。此时裸 `curl --fail` 会得到 `curl: (7) Failed to connect`，容易被误判为部署失败。用带 `--retry-connrefused` 的重试，或先确认 `journalctl -u polysports-api.service` 出现 `Application startup complete` 与 `Uvicorn running on http://127.0.0.1:8000`；只有状态为 `failed`/`auto-restart` 且反复出现 `Scheduled restart job` 才是真正的启动失败，需按日志里的 traceback 排查。
+
+**只探测 `/api/v1/health/live` 不足以判断站点可用**：静态页面由 Nginx 直接托管，后端停摆时首页仍返回 200，只有 `/api/*` 全部失败。`deploy.sh` 的健康检查因此同时校验首页、`index.html` 引用的每个 `/assets/*` 是否真的可取，以及 `/api/v1/health/live` 与 `/api/v1/auth/csrf`；任一项失败即触发回滚。
 
 参考：[systemd 凭据](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)、[Nginx 反向代理](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)、[PostgreSQL pg_restore](https://www.postgresql.org/docs/current/app-pgrestore.html)、[Certbot Webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)。
